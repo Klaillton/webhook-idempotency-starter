@@ -1,6 +1,7 @@
 package io.github.klaillton.core.intake;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -8,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class MemoryIdempotencyStore implements IdempotencyStore {
 
     private final ConcurrentHashMap<Key, IdempotencyRecord> rows = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Key, Instant> expiresAt = new ConcurrentHashMap<>();
 
     @Override
     public Optional<IdempotencyRecord> find(String source, String key) {
@@ -28,6 +30,7 @@ public final class MemoryIdempotencyStore implements IdempotencyStore {
                     id,
                     new IdempotencyRecord(
                             source, key, fingerprint, IdempotencyRecord.Status.IN_PROGRESS, lockedUntil, null, createdAt));
+            expiresAt.put(id, ResponseRetention.recordExpiresAt(createdAt));
             return true;
         }
     }
@@ -82,8 +85,31 @@ public final class MemoryIdempotencyStore implements IdempotencyStore {
             if (owned(source, key, expectedLockedUntil) == null) {
                 return false;
             }
-            rows.remove(new Key(source, key));
+            var id = new Key(source, key);
+            rows.remove(id);
+            expiresAt.remove(id);
             return true;
+        }
+    }
+
+    @Override
+    public int deleteExpiredCompleted(Instant now, int limit) {
+        ExpiredRowCleanup.requireArguments(now, limit);
+        synchronized (rows) {
+            var doomed = new ArrayList<Key>();
+            for (var entry : rows.entrySet()) {
+                if (doomed.size() == limit) {
+                    break;
+                }
+                if (ExpiredRowCleanup.eligible(entry.getValue().status(), expiresAt.get(entry.getKey()), now)) {
+                    doomed.add(entry.getKey());
+                }
+            }
+            for (var key : doomed) {
+                rows.remove(key);
+                expiresAt.remove(key);
+            }
+            return doomed.size();
         }
     }
 

@@ -41,4 +41,10 @@ public interface IdempotencyStore {
      * A later takeover stays. Returns false when this attempt no longer owns the row.
      */
     boolean deleteInProgress(String source, String key, Instant expectedLockedUntil);
+
+    /**
+     * Delete up to {@code limit} completed rows whose expiry is strictly before {@code now}.
+     * In-progress rows stay. Returns how many rows were deleted.
+     */
+    int deleteExpiredCompleted(Instant now, int limit);
 }
