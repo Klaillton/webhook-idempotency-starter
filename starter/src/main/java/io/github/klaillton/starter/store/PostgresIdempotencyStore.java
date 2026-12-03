@@ -1,5 +1,6 @@
 package io.github.klaillton.starter.store;
 
+import io.github.klaillton.core.intake.ExpiredRowCleanup;
 import io.github.klaillton.core.intake.IdempotencyRecord;
 import io.github.klaillton.core.intake.IdempotencyStore;
 import io.github.klaillton.core.intake.ResponseRetention;
@@ -52,6 +53,20 @@ public final class PostgresIdempotencyStore implements IdempotencyStore {
             WHERE source = ? AND key = ? AND status = 'IN_PROGRESS' AND locked_until = ?
             """;
 
+    private static final String DELETE_EXPIRED = """
+            WITH doomed AS (
+                SELECT source, key
+                FROM idempotency_record
+                WHERE status = 'COMPLETED' AND expires_at < ?
+                ORDER BY expires_at, source, key
+                LIMIT ?
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM idempotency_record AS row
+            USING doomed
+            WHERE row.source = doomed.source AND row.key = doomed.key
+            """;
+
     private final JdbcTemplate jdbc;
 
     public PostgresIdempotencyStore(JdbcTemplate jdbc) {
@@ -100,6 +115,12 @@ public final class PostgresIdempotencyStore implements IdempotencyStore {
     @Override
     public boolean deleteInProgress(String source, String key, Instant expectedLockedUntil) {
         return jdbc.update(DELETE, source, key, utc(expectedLockedUntil)) == 1;
+    }
+
+    @Override
+    public int deleteExpiredCompleted(Instant now, int limit) {
+        ExpiredRowCleanup.requireArguments(now, limit);
+        return jdbc.update(DELETE_EXPIRED, utc(now), limit);
     }
 
     private IdempotencyRecord map(ResultSet rs, int row) throws SQLException {

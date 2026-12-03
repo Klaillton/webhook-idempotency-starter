@@ -2,6 +2,8 @@ package io.github.klaillton.starter.config;
 
 import io.github.klaillton.core.intake.IdempotencyStore;
 import io.github.klaillton.core.intake.WebhookHandler;
+import io.github.klaillton.starter.cleanup.ExpiredRowCleanupJob;
+import io.github.klaillton.starter.cleanup.ExpiredRowCleanupScheduler;
 import io.github.klaillton.starter.http.WebhookController;
 import io.github.klaillton.starter.http.WebhookIntakeService;
 import io.github.klaillton.starter.store.PostgresIdempotencyStore;
@@ -42,5 +44,17 @@ public class WebhookIdempotencyAutoConfiguration {
     @ConditionalOnMissingBean
     WebhookController webhookController(WebhookIntakeService intake, WebhookIdempotencyProperties properties) {
         return new WebhookController(intake, properties);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    ExpiredRowCleanupJob expiredRowCleanupJob(IdempotencyStore store, Clock clock) {
+        return new ExpiredRowCleanupJob(store, clock);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    ExpiredRowCleanupScheduler expiredRowCleanupScheduler(ExpiredRowCleanupJob job) {
+        return new ExpiredRowCleanupScheduler(job);
     }
 }

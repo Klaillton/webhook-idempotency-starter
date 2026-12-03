@@ -9,7 +9,8 @@ info:
     with the stored handler result. A replay stays HTTP 200 with an empty
     body when that stored body is older than 24 hours or was larger than
     64 KB. The row stays completed. expires_at is created_at plus 7 days.
-    This version does not delete expired rows. Admin routes and
+    A cleanup job deletes completed rows in batches once expires_at is
+    before now. An in-progress row is left in place. Admin routes and
     asynchronous 202 responses are out of scope.
 paths:
   /webhooks/{source}:
