@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.klaillton.core.intake.BodyLimit;
+import io.github.klaillton.core.intake.ExpiredRowCleanup;
 import io.github.klaillton.core.intake.Fingerprint;
 import io.github.klaillton.core.intake.IdempotencyStore;
 import io.github.klaillton.core.intake.ResponseRetention;
@@ -25,6 +26,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -347,6 +349,52 @@ class WebhookHttpPostgresTest {
         assertEquals(1, countRows());
         assertEquals(1, store.deleteExpiredCompleted(IntakeFixtures.FIXED, 2));
         assertEquals(0, countRows());
+    }
+
+    @Test
+    void shouldDrainFullBatchesUntilAShortBatchInOneRun() {
+        var expired = ExpiredRowCleanup.BATCH + 1;
+        var created = IntakeFixtures.FIXED.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+        var past = IntakeFixtures.FIXED.minusSeconds(1).truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+        var rows = new ArrayList<Object[]>();
+        for (var i = 0; i < expired; i++) {
+            rows.add(new Object[] {"github", "expired-" + i, "0".repeat(64), created, created, past});
+        }
+        jdbc.batchUpdate(
+                """
+                INSERT INTO idempotency_record
+                    (source, key, fingerprint, status, locked_until, created_at, expires_at)
+                VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?)
+                """,
+                rows);
+        jdbc.update(
+                """
+                INSERT INTO idempotency_record
+                    (source, key, fingerprint, status, locked_until, created_at, expires_at)
+                VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?)
+                """,
+                "github",
+                "still-fresh",
+                "0".repeat(64),
+                created,
+                created,
+                IntakeFixtures.FIXED.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC));
+
+        assertEquals(expired, cleanup.deleteOneBatch());
+
+        assertEquals(1, countRows());
+        assertEquals("COMPLETED", statusOf("still-fresh"));
+    }
+
+    @Test
+    void shouldIndexCompletedRowsByExpiresAt() {
+        var definition = jdbc.queryForObject(
+                "SELECT pg_get_indexdef('public.idempotency_record_expired_idx'::regclass)", String.class);
+
+        assertTrue(definition.startsWith("CREATE INDEX idempotency_record_expired_idx "));
+        assertTrue(definition.contains("(expires_at)"));
+        assertTrue(definition.contains("WHERE (status = 'COMPLETED'::text)"));
+        assertFalse(definition.contains("UNIQUE"));
     }
 
     @Test

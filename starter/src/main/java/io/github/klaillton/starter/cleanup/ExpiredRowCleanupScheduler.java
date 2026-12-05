@@ -4,7 +4,7 @@ import java.time.Duration;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
-/** Repeats the cleanup batch. The clock that decides expiry is the job's clock, not the scheduler clock. */
+/** Wakes the cleanup once an hour. One wake drains full batches. The expiry clock is the job's clock. */
 public final class ExpiredRowCleanupScheduler implements DisposableBean {
 
     static final Duration INTERVAL = Duration.ofHours(1);

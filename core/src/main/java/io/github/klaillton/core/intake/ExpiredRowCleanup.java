@@ -9,7 +9,7 @@ import java.util.Objects;
  */
 public final class ExpiredRowCleanup {
 
-    /** One statement. The scheduler repeats it. */
+    /** Rows one store call may delete. A cleanup wake repeats the call until one returns fewer. */
     public static final int BATCH = 100;
 
     private ExpiredRowCleanup() {}

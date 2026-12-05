@@ -5,7 +5,11 @@ import io.github.klaillton.core.intake.IdempotencyStore;
 import java.time.Clock;
 import java.util.Objects;
 
-/** One batch of the retention cleanup. The intake does not call this. */
+/**
+ * Retention cleanup. The intake does not call this.
+ * One wake repeats a batch until a batch deletes fewer than {@link ExpiredRowCleanup#BATCH} rows.
+ * This method does not open a transaction around the loop, so each store call stays a short statement.
+ */
 public final class ExpiredRowCleanupJob {
 
     private final IdempotencyStore store;
@@ -17,6 +21,12 @@ public final class ExpiredRowCleanupJob {
     }
 
     public int deleteOneBatch() {
-        return store.deleteExpiredCompleted(clock.instant(), ExpiredRowCleanup.BATCH);
+        var deleted = 0;
+        int batch;
+        do {
+            batch = store.deleteExpiredCompleted(clock.instant(), ExpiredRowCleanup.BATCH);
+            deleted += batch;
+        } while (batch == ExpiredRowCleanup.BATCH);
+        return deleted;
     }
 }

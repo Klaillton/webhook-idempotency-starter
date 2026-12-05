@@ -97,7 +97,7 @@ Nota: dentro de uma única transação a linha fica bloqueada pela própria tran
 
 - **TTL por source ≥ janela de retry do provider** (default 7 dias; Stripe reenvia até 3 dias). `expires_at = created_at + 7 dias` (ADR-0004).
 - `response_body`: acima de 64 KB grava-se `NULL` e a linha fica `COMPLETED`. Após 24 horas o corpo passa a `NULL` e o replay devolve o estado original com corpo vazio. A linha permanece.
-- O job de limpeza apaga, em lotes de 100, só linhas `COMPLETED` com `expires_at` anterior a agora. Uma linha `IN_PROGRESS` fica, mesmo com a lease ainda válida.
+- O job de limpeza, em cada despertar, repete lotes de 100 até um lote voltar com menos linhas. Cada lote é uma transação curta. Só apaga linhas `COMPLETED` com `expires_at` anterior a agora. Uma linha `IN_PROGRESS` fica, mesmo com a lease ainda válida. O índice parcial `idempotency_record_expired_idx` cobre `(expires_at)` onde `status = 'COMPLETED'`.
 
 ## 8. Endpoints (esboço — fonte de verdade: `openapi.yaml`)
 
