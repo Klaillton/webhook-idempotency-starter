@@ -256,6 +256,11 @@ class WebhookIntakeTest {
             public boolean deleteInProgress(String source, String key, Instant expectedLockedUntil) {
                 return false;
             }
+
+            @Override
+            public int deleteExpiredCompleted(Instant now, int limit) {
+                return 0;
+            }
         };
         var intake = new WebhookIntake(rejecting, Clock.fixed(NOW, ZoneOffset.UTC));
 

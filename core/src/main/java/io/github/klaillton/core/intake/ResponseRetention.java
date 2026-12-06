@@ -4,8 +4,8 @@ import java.time.Duration;
 import java.time.Instant;
 
 /**
- * ADR-0004 retention. A later cleanup job may delete rows after {@code expires_at}.
- * This type does not delete them.
+ * ADR-0004 retention of one row. {@link ExpiredRowCleanup} decides which completed
+ * rows a later job may delete. This type does not delete them.
  */
 public final class ResponseRetention {
 

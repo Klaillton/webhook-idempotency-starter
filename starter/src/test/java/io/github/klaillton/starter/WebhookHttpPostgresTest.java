@@ -7,8 +7,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.klaillton.core.intake.BodyLimit;
+import io.github.klaillton.core.intake.ExpiredRowCleanup;
 import io.github.klaillton.core.intake.Fingerprint;
+import io.github.klaillton.core.intake.IdempotencyStore;
 import io.github.klaillton.core.intake.ResponseRetention;
+import io.github.klaillton.starter.cleanup.ExpiredRowCleanupJob;
 import io.github.klaillton.starter.support.IntakeFixtures;
 import io.github.klaillton.starter.support.IntakeFixtures.EffectHandler;
 import io.github.klaillton.starter.support.IntakeTestApplication;
@@ -23,6 +26,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -66,6 +70,12 @@ class WebhookHttpPostgresTest {
 
     @Autowired
     private EffectHandler handler;
+
+    @Autowired
+    private ExpiredRowCleanupJob cleanup;
+
+    @Autowired
+    private IdempotencyStore store;
 
     @org.springframework.boot.test.web.server.LocalServerPort
     private int port;
@@ -269,20 +279,122 @@ class WebhookHttpPostgresTest {
     }
 
     @Test
-    void shouldReplayWhenExpiresAtIsAlreadyPast() throws Exception {
+    void shouldRunTheHandlerAgainWhenCleanupHasDeletedTheExpiredRow() throws Exception {
         assertEquals(200, postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
-        jdbc.update(
-                "UPDATE idempotency_record SET created_at = ?, expires_at = ? WHERE key = ?",
-                IntakeFixtures.FIXED.minus(Duration.ofHours(1)).atOffset(ZoneOffset.UTC),
-                IntakeFixtures.FIXED.minus(Duration.ofDays(1)).atOffset(ZoneOffset.UTC),
-                "delivery-1001");
+        expire("delivery-1001", IntakeFixtures.FIXED.minus(Duration.ofDays(1)));
+
+        assertEquals(1, cleanup.deleteOneBatch());
+        assertEquals(0, countRows());
+
+        jdbc.update("DELETE FROM handler_effect");
+        var again = postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET);
+
+        assertEquals(200, again.statusCode());
+        assertArrayEquals(IntakeFixtures.ACCEPTED, again.body());
+        assertEquals(2, handler.calls());
+        assertEquals(1, countRows());
+        assertEquals("COMPLETED", statusOf("delivery-1001"));
+    }
+
+    @Test
+    void shouldKeepACompletedRowWhenExpiresAtIsNotYetBeforeNow() throws Exception {
+        assertEquals(200, postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
+        expire("delivery-1001", IntakeFixtures.FIXED);
+
+        assertEquals(0, cleanup.deleteOneBatch());
 
         var replay = postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET);
 
         assertEquals(200, replay.statusCode());
         assertArrayEquals(IntakeFixtures.ACCEPTED, replay.body());
-        assertEquals(1, countRows());
         assertEquals(1, handler.calls());
+        assertEquals(1, countRows());
+    }
+
+    @Test
+    void shouldKeepInProgressRowWhenCleanupRunsDuringTheLease() throws Exception {
+        seed("delivery-1001", IntakeFixtures.FIXED.plusMillis(90_500), Fingerprint.sha256Hex(PUSH));
+        expire("delivery-1001", IntakeFixtures.FIXED.minus(Duration.ofDays(1)));
+
+        assertEquals(0, cleanup.deleteOneBatch());
+
+        var response = postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET);
+
+        assertEquals(409, response.statusCode());
+        assertEquals("IN_PROGRESS", statusOf("delivery-1001"));
+        assertEquals(0, handler.calls());
+    }
+
+    @Test
+    void shouldKeepInProgressRowWhenTheLeaseHasEndedAndExpiresAtIsPast() {
+        seed("delivery-1001", IntakeFixtures.FIXED.minusSeconds(30), "0".repeat(64));
+        expire("delivery-1001", IntakeFixtures.FIXED.minus(Duration.ofDays(1)));
+
+        assertEquals(0, cleanup.deleteOneBatch());
+
+        assertEquals("IN_PROGRESS", statusOf("delivery-1001"));
+        assertEquals(1, countRows());
+    }
+
+    @Test
+    void shouldDeleteExpiredCompletedRowsOneBatchAtATime() throws Exception {
+        assertEquals(200, postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
+        assertEquals(200, postGithub("delivery-1002", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
+        assertEquals(200, postGithub("delivery-1003", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
+        jdbc.update(
+                "UPDATE idempotency_record SET expires_at = ?",
+                IntakeFixtures.FIXED.minusSeconds(1).atOffset(ZoneOffset.UTC));
+
+        assertEquals(2, store.deleteExpiredCompleted(IntakeFixtures.FIXED, 2));
+        assertEquals(1, countRows());
+        assertEquals(1, store.deleteExpiredCompleted(IntakeFixtures.FIXED, 2));
+        assertEquals(0, countRows());
+    }
+
+    @Test
+    void shouldDrainFullBatchesUntilAShortBatchInOneRun() {
+        var expired = ExpiredRowCleanup.BATCH + 1;
+        var created = IntakeFixtures.FIXED.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+        var past = IntakeFixtures.FIXED.minusSeconds(1).truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+        var rows = new ArrayList<Object[]>();
+        for (var i = 0; i < expired; i++) {
+            rows.add(new Object[] {"github", "expired-" + i, "0".repeat(64), created, created, past});
+        }
+        jdbc.batchUpdate(
+                """
+                INSERT INTO idempotency_record
+                    (source, key, fingerprint, status, locked_until, created_at, expires_at)
+                VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?)
+                """,
+                rows);
+        jdbc.update(
+                """
+                INSERT INTO idempotency_record
+                    (source, key, fingerprint, status, locked_until, created_at, expires_at)
+                VALUES (?, ?, ?, 'COMPLETED', ?, ?, ?)
+                """,
+                "github",
+                "still-fresh",
+                "0".repeat(64),
+                created,
+                created,
+                IntakeFixtures.FIXED.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC));
+
+        assertEquals(expired, cleanup.deleteOneBatch());
+
+        assertEquals(1, countRows());
+        assertEquals("COMPLETED", statusOf("still-fresh"));
+    }
+
+    @Test
+    void shouldIndexCompletedRowsByExpiresAt() {
+        var definition = jdbc.queryForObject(
+                "SELECT pg_get_indexdef('public.idempotency_record_expired_idx'::regclass)", String.class);
+
+        assertTrue(definition.startsWith("CREATE INDEX idempotency_record_expired_idx "));
+        assertTrue(definition.contains("(expires_at)"));
+        assertTrue(definition.contains("WHERE (status = 'COMPLETED'::text)"));
+        assertFalse(definition.contains("UNIQUE"));
     }
 
     @Test
@@ -340,6 +452,13 @@ class WebhookHttpPostgresTest {
             builder.header(headerName, headerValue);
         }
         return http.send(builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private void expire(String key, Instant expiresAt) {
+        jdbc.update(
+                "UPDATE idempotency_record SET expires_at = ? WHERE key = ?",
+                expiresAt.truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC),
+                key);
     }
 
     private void seed(String key, Instant lockedUntil, String fingerprint) {

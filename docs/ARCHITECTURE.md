@@ -97,7 +97,7 @@ Nota: dentro de uma única transação a linha fica bloqueada pela própria tran
 
 - **TTL por source ≥ janela de retry do provider** (default 7 dias; Stripe reenvia até 3 dias). `expires_at = created_at + 7 dias` (ADR-0004).
 - `response_body`: acima de 64 KB grava-se `NULL` e a linha fica `COMPLETED`. Após 24 horas o corpo passa a `NULL` e o replay devolve o estado original com corpo vazio. A linha permanece.
-- O job que apaga linhas com `expires_at` vencido fica para a S4 do roadmap.
+- O job de limpeza, em cada despertar, repete lotes de 100 até um lote voltar com menos linhas. Cada lote é uma transação curta. Só apaga linhas `COMPLETED` com `expires_at` anterior a agora. Uma linha `IN_PROGRESS` fica, mesmo com a lease ainda válida. O índice parcial `idempotency_record_expired_idx` cobre `(expires_at)` onde `status = 'COMPLETED'`.
 
 ## 8. Endpoints (esboço — fonte de verdade: `openapi.yaml`)
 
@@ -135,7 +135,7 @@ Fechado para v0.1 no ADR-0004:
 
 1. **Tenant.** A chave fica `(source, key)`. `tenant_id text` nullable está na schema e não é usado.
 2. **Chave ausente.** HTTP 400, sem escrita no store, antes da transação. Sem override por source na v0.1.
-3. **Retenção.** `expires_at` a 7 dias, corpo vazio após 24 horas ou acima de 64 KB, linha `COMPLETED`. O job de limpeza fica para a S4 do roadmap.
+3. **Retenção.** `expires_at` a 7 dias, corpo vazio após 24 horas ou acima de 64 KB, linha `COMPLETED`. O job de limpeza apaga só essas linhas quando `expires_at` já passou. Uma linha `IN_PROGRESS` não é apagada.
 
 Ainda em aberto:
 

@@ -26,7 +26,7 @@ Webhook providers retry. Without idempotency, a retried `payment.succeeded` runs
 | Same key, different body | `422` |
 | Handler throws | the transaction rolls back; a later retry can run |
 
-Signature verification ships for GitHub (`X-Hub-Signature-256`) and Stripe (`Stripe-Signature`). Request bodies are limited to 1 MiB by default. Stored response bodies are kept for 24 hours and idempotency records expire after 7 days.
+Signature verification ships for GitHub (`X-Hub-Signature-256`) and Stripe (`Stripe-Signature`). Request bodies are limited to 1 MiB by default. Stored response bodies are kept for 24 hours and idempotency records expire after 7 days. A cleanup job then deletes completed rows. Until that job removes the row, a retry still replays. After the row is gone, the next delivery runs the handler again. An in-progress row is not deleted.
 
 ## Quickstart
 
@@ -77,7 +77,6 @@ Never commit real secrets; load them from the environment. The [`sample-app`](sa
 
 ## Planned for v0.1
 
-- Cleanup job for expired records.
 - Read-only `GET /admin/idempotency/{source}/{key}` to inspect a key's state (secured, no payloads).
 - Micrometer metrics.
 - Docker Compose demo (Postgres + sample app).
