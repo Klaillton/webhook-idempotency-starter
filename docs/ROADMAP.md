@@ -29,7 +29,7 @@
 
 ## S4 — Retenção e acabamento
 - TTL por source (default 7 dias), retenção/limite de `response_body`, job de limpeza.
-- Cenários `@unhappy`/`@edge` (assinatura inválida, timestamp fora da tolerância, body grande, chave em falta).
+- Cenários `@unhappy`/`@edge` em `features/ingest-webhook.feature`: assinatura inválida (401), timestamp Stripe fora da tolerância (401, MAC válido), body acima do limite (413), chave em falta (400).
 - SDD em `docs/sdd/Security.md` e `docs/sdd/Observability.md`. A saúde é `GET /actuator/health`. Os cinco contadores Micrometer estão especificados e ainda não são emitidos.
 
 ## S5–S6 — Release v0.1 (buffer incluído)
