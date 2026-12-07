@@ -33,7 +33,15 @@ Feature: Webhook intake
   Scenario: a bad signature is rejected before idempotency
     Given a source "github" whose signature does not verify
     When the provider delivers a webhook
-    Then the delivery is rejected
+    Then the delivery is rejected with HTTP 401
+    And no idempotency record is stored
+
+  @op:ingestWebhook @unhappy
+  Scenario: a Stripe delivery outside the timestamp tolerance is rejected
+    Given a source "stripe" with a valid signature
+    And the signed timestamp is older than the tolerance
+    When the provider delivers that webhook
+    Then the delivery is rejected with HTTP 401
     And no idempotency record is stored
 
   @op:ingestWebhook @unhappy
@@ -47,8 +55,8 @@ Feature: Webhook intake
   Scenario: a delivery still in progress is rejected
     Given a source "github" has delivery "delivery-1001" in progress with a valid lease
     When the provider delivers that delivery again
-    Then the delivery is rejected until the lease ends
-    And the caller is told how many whole seconds to wait
+    Then the delivery is rejected with HTTP 409
+    And the Retry-After header gives the whole seconds until the lease ends
 
   @op:ingestWebhook @edge
   Scenario: a body above the source limit is rejected
