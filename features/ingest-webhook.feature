@@ -55,8 +55,8 @@ Feature: Webhook intake
   Scenario: a delivery still in progress is rejected
     Given a source "github" has delivery "delivery-1001" in progress with a valid lease
     When the provider delivers that delivery again
-    Then the delivery is rejected with HTTP 409 until the lease ends
-    And the caller receives a Retry-After header with how many whole seconds to wait
+    Then the delivery is rejected with HTTP 409
+    And the Retry-After header gives the whole seconds until the lease ends
 
   @op:ingestWebhook @edge
   Scenario: a body above the source limit is rejected
