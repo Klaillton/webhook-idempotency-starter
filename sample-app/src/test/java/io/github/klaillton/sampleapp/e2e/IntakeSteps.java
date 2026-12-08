@@ -20,6 +20,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -38,18 +39,22 @@ public class IntakeSteps {
     private static final byte[] PUSH = "{\"event\":\"push\"}".getBytes(StandardCharsets.UTF_8);
     private static final byte[] OTHER = "{\"event\":\"other\"}".getBytes(StandardCharsets.UTF_8);
     private static final String SECRET = "example-github-secret";
+    private static final String STRIPE_SECRET = "example-stripe-secret";
+    private static final byte[] STRIPE_EVENT = "{\"id\":\"evt_1001\"}".getBytes(StandardCharsets.UTF_8);
 
     private final int port;
     private final SampleWebhookHandler handler;
     private final JdbcTemplate jdbc;
     private final ReadinessGate gate;
     private final Clock clock;
+    private final Duration timestampTolerance;
     private final HttpClient http = HttpClient.newHttpClient();
 
     private String source = "github";
     private String deliveryId = "delivery-1001";
     private byte[] body = PUSH;
     private boolean sign = true;
+    private Instant staleStripeTimestamp;
     private Integer expectedStatus;
     private HttpResponse<byte[]> response;
     private List<HttpResponse<byte[]>> overlapped = List.of();
@@ -61,12 +66,14 @@ public class IntakeSteps {
             SampleWebhookHandler handler,
             JdbcTemplate jdbc,
             ReadinessGate gate,
-            Clock clock) {
+            Clock clock,
+            @Value("${webhook.idempotency.timestamp-tolerance}") Duration timestampTolerance) {
         this.port = port;
         this.handler = handler;
         this.jdbc = jdbc;
         this.gate = gate;
         this.clock = clock;
+        this.timestampTolerance = timestampTolerance;
     }
 
     @Before
@@ -78,6 +85,7 @@ public class IntakeSteps {
         deliveryId = "delivery-1001";
         body = PUSH;
         sign = true;
+        staleStripeTimestamp = null;
         expectedStatus = null;
         response = null;
         overlapped = List.of();
@@ -138,6 +146,13 @@ public class IntakeSteps {
         sign = false;
         expectedStatus = 401;
         body = PUSH;
+    }
+
+    @Given("the signed timestamp is older than the tolerance")
+    public void signedTimestampOlderThanTolerance() {
+        body = STRIPE_EVENT;
+        staleStripeTimestamp = clock.instant().minus(timestampTolerance).minusSeconds(1);
+        expectedStatus = 401;
     }
 
     @Given("a source {string} has delivery {string} in progress with a valid lease")
@@ -319,6 +334,12 @@ public class IntakeSteps {
         assertEquals(0, handler.deliveriesHandled());
     }
 
+    @Then("the delivery is rejected with HTTP 401")
+    public void rejectedWith401() {
+        assertEquals(401, response.statusCode());
+        assertEquals(0, handler.deliveriesHandled());
+    }
+
     @Then("the delivery is rejected with HTTP 422 as a fingerprint mismatch")
     public void fingerprintMismatch() {
         assertEquals(422, response.statusCode());
@@ -330,13 +351,13 @@ public class IntakeSteps {
         assertEquals(bodyText(storedBefore), bodyText(storedBody()));
     }
 
-    @Then("the delivery is rejected until the lease ends")
-    public void leaseRejects() {
+    @Then("the delivery is rejected with HTTP 409")
+    public void rejectedWith409() {
         assertEquals(409, response.statusCode());
     }
 
-    @Then("the caller is told how many whole seconds to wait")
-    public void retryAfter() {
+    @Then("the Retry-After header gives the whole seconds until the lease ends")
+    public void retryAfterWholeSeconds() {
         assertEquals("91", response.headers().firstValue("retry-after").orElseThrow());
     }
 
@@ -397,7 +418,9 @@ public class IntakeSteps {
         if (deliveryId != null) {
             builder.header("X-GitHub-Delivery", deliveryId);
         }
-        if (sign) {
+        if (staleStripeTimestamp != null) {
+            builder.header("Stripe-Signature", stripe(body, staleStripeTimestamp));
+        } else if (sign) {
             builder.header("X-Hub-Signature-256", github(body));
         } else {
             builder.header("X-Hub-Signature-256", "sha256=00");
@@ -460,11 +483,27 @@ public class IntakeSteps {
         return compact.substring(from, compact.indexOf('"', from));
     }
 
+    private static String stripe(byte[] payload, Instant timestamp) throws GeneralSecurityException {
+        var seconds = timestamp.getEpochSecond();
+        var prefix = (seconds + ".").getBytes(StandardCharsets.US_ASCII);
+        var signed = new byte[prefix.length + payload.length];
+        System.arraycopy(prefix, 0, signed, 0, prefix.length);
+        System.arraycopy(payload, 0, signed, prefix.length, payload.length);
+        return "t=" + seconds + ",v1=" + hex(hmac(STRIPE_SECRET, signed));
+    }
+
     private static String github(byte[] payload) throws GeneralSecurityException {
+        return "sha256=" + hex(hmac(SECRET, payload));
+    }
+
+    private static byte[] hmac(String secret, byte[] payload) throws GeneralSecurityException {
         var mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        var raw = mac.doFinal(payload);
-        var builder = new StringBuilder("sha256=");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return mac.doFinal(payload);
+    }
+
+    private static String hex(byte[] raw) {
+        var builder = new StringBuilder(raw.length * 2);
         for (byte value : raw) {
             builder.append(Character.forDigit((value >> 4) & 0xf, 16));
             builder.append(Character.forDigit(value & 0xf, 16));
