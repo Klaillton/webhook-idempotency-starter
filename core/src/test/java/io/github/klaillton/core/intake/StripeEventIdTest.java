@@ -144,6 +144,41 @@ class StripeEventIdTest {
         assertEquals(next, cursor.peek(), json);
     }
 
+    @Test
+    void shouldReturnEmptyWhenNestingPassesThirtyTwoContainers() {
+        assertEquals(Optional.of("evt_1"), id(arraysBeforeId(32)));
+        assertEquals(Optional.of("evt_1"), id(objectsBeforeId(32)));
+        assertEquals(Optional.empty(), id(arraysBeforeId(33)));
+        assertEquals(Optional.empty(), id(objectsBeforeId(33)));
+        assertEquals(Optional.of("evt_1"), id(siblingArrays(20)));
+        assertEquals(Optional.of("evt_1"), id(siblingObjects(20)));
+    }
+
+    private static String siblingArrays(int levels) {
+        var array = "[".repeat(levels) + "1" + "]".repeat(levels);
+        return "{\"a\":" + array + ",\"b\":" + array + ",\"id\":\"evt_1\"}";
+    }
+
+    private static String siblingObjects(int levels) {
+        var inner = "1";
+        for (var level = 0; level < levels; level++) {
+            inner = "{\"k\":" + inner + "}";
+        }
+        return "{\"a\":" + inner + ",\"b\":" + inner + ",\"id\":\"evt_1\"}";
+    }
+
+    private static String arraysBeforeId(int levels) {
+        return "{\"a\":" + "[".repeat(levels) + "1" + "]".repeat(levels) + ",\"id\":\"evt_1\"}";
+    }
+
+    private static String objectsBeforeId(int levels) {
+        var inner = "1";
+        for (var level = 0; level < levels; level++) {
+            inner = "{\"k\":" + inner + "}";
+        }
+        return "{\"a\":" + inner + ",\"id\":\"evt_1\"}";
+    }
+
     private static Optional<String> id(String json) {
         return StripeEventId.topLevel(json.getBytes(StandardCharsets.UTF_8));
     }

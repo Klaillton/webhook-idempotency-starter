@@ -36,7 +36,9 @@ public class WebhookIdempotencyAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    WebhookIntakeService webhookIntakeService(IdempotencyStore store, Clock clock, WebhookHandler handler) {
+    WebhookIntakeService webhookIntakeService(
+            IdempotencyStore store, Clock clock, WebhookHandler handler, WebhookIdempotencyProperties properties) {
+        properties.check(clock.instant());
         return new WebhookIntakeService(store, clock, handler);
     }
 

@@ -102,6 +102,20 @@ class SignatureBoundaryTest {
         assertFalse(StripeSignature.verifies(BODY, header, List.of(secret), Duration.ofMinutes(5), Instant.EPOCH));
     }
 
+    @Test
+    void shouldRejectStripeSignatureWhenTheTimestampDoesNotFitInAnInstant() {
+        var secret = new SigningSecret("whsec".getBytes(StandardCharsets.US_ASCII), null);
+
+        assertFalse(stripe(secret, Long.MAX_VALUE));
+        assertFalse(stripe(secret, -Long.MAX_VALUE));
+    }
+
+    private static boolean stripe(SigningSecret secret, long timestamp) {
+        var stamp = Long.toString(timestamp);
+        var header = "t=" + stamp + ",v1=" + hmacHex(secret.key(), signed(stamp, BODY));
+        return StripeSignature.verifies(BODY, header, List.of(secret), Duration.ofMinutes(5), NOW);
+    }
+
     private static byte[] signed(String timestamp, byte[] body) {
         var prefix = (timestamp + ".").getBytes(StandardCharsets.US_ASCII);
         var payload = new byte[prefix.length + body.length];

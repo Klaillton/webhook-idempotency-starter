@@ -82,8 +82,11 @@ public final class StripeEventId {
     }
 
     static final class Cursor {
+        private static final int MAX_DEPTH = 32;
+
         private final String text;
         private int index;
+        private int depth;
 
         Cursor(String text) {
             this.text = text;
@@ -153,7 +156,17 @@ public final class StripeEventId {
         }
 
         private boolean skipObject() {
-            // skipValue calls this only when peek is '{'.
+            if (depth >= MAX_DEPTH) {
+                return false;
+            }
+            depth++;
+            var accepted = readObject();
+            depth--;
+            return accepted;
+        }
+
+        private boolean readObject() {
+            // skipValue calls skipObject only when peek is '{'.
             index++;
             skipWs();
             if (eat('}')) {
@@ -179,6 +192,16 @@ public final class StripeEventId {
         }
 
         private boolean skipArray() {
+            if (depth >= MAX_DEPTH) {
+                return false;
+            }
+            depth++;
+            var accepted = readArray();
+            depth--;
+            return accepted;
+        }
+
+        private boolean readArray() {
             if (!eat('[')) {
                 return false;
             }

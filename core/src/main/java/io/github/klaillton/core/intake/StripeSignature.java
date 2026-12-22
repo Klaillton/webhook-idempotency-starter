@@ -1,6 +1,7 @@
 package io.github.klaillton.core.intake;
 
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -37,8 +38,12 @@ public final class StripeSignature {
     }
 
     private static boolean withinTolerance(long timestamp, Duration tolerance, Instant now) {
-        var skew = Duration.between(Instant.ofEpochSecond(timestamp), now).abs();
-        return skew.compareTo(tolerance) <= 0;
+        try {
+            var skew = Duration.between(Instant.ofEpochSecond(timestamp), now).abs();
+            return skew.compareTo(tolerance) <= 0;
+        } catch (DateTimeException | ArithmeticException ex) {
+            return false;
+        }
     }
 
     private static byte[] signedPayload(long timestamp, byte[] body) {

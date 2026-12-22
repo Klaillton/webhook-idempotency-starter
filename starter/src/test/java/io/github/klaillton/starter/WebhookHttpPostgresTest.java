@@ -254,6 +254,30 @@ class WebhookHttpPostgresTest {
     }
 
     @Test
+    void shouldRejectStripeWhenTheTimestampDoesNotFitInAnInstant() throws Exception {
+        var farFuture = "t=" + Long.MAX_VALUE + ",v1=" + "00".repeat(32);
+        var farPast = "t=" + (-Long.MAX_VALUE) + ",v1=" + "00".repeat(32);
+
+        assertEquals(401, post("stripe", null, STRIPE_EVENT, "Stripe-Signature", farFuture).statusCode());
+        assertEquals(401, post("stripe", null, STRIPE_EVENT, "Stripe-Signature", farPast).statusCode());
+        assertEquals(0, handler.calls());
+        assertEquals(0, countRows());
+    }
+
+    @Test
+    void shouldRejectADeeplyNestedStripeBodyWhenTheSignatureFails() throws Exception {
+        var nested = ("{\"a\":" + "[".repeat(100_000) + "1" + "]".repeat(100_000) + "}")
+                .getBytes(StandardCharsets.UTF_8);
+        var header = "t=" + Long.MAX_VALUE + ",v1=" + "00".repeat(32);
+
+        var response = post("stripe", null, nested, "Stripe-Signature", header);
+
+        assertEquals(401, response.statusCode());
+        assertEquals(0, handler.calls());
+        assertEquals(0, countRows());
+    }
+
+    @Test
     void shouldSetExpiresAtSevenDaysAfterCreatedAt() throws Exception {
         assertEquals(200, postGithub("delivery-1001", PUSH, IntakeFixtures.GITHUB_SECRET).statusCode());
 

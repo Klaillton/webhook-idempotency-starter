@@ -363,6 +363,62 @@ class WebhookIntakeTest {
         assertInstanceOf(IntakeDecision.Completed.class, decision);
     }
 
+    @Test
+    void shouldReadTheStripeEventIdOnlyAfterTheSignatureVerifies() {
+        var payload = body("{\"id\":\"evt_1\"}");
+        var decision = intake.receive(stripe(payload, stripeHeader(payload, NOW.getEpochSecond())), event -> {
+            assertEquals("evt_1", event.key());
+            return new WebhookResult(RESULT);
+        });
+
+        assertInstanceOf(IntakeDecision.Completed.class, decision);
+        assertEquals(IdempotencyRecord.Status.COMPLETED, store.find("stripe", "evt_1").orElseThrow().status());
+        assertTrue(store.find("stripe", "ignored-until-the-body-is-read").isEmpty());
+    }
+
+    @Test
+    void shouldReturn400WhenASignedStripeBodyHasNoEventId() {
+        var payload = body("{}");
+        var decision = intake.receive(
+                stripe(payload, stripeHeader(payload, NOW.getEpochSecond())), event -> new WebhookResult(RESULT));
+
+        assertInstanceOf(IntakeDecision.MissingKey.class, decision);
+        assertEquals(400, IntakeDecision.httpStatus(decision).orElseThrow());
+        assertTrue(store.find("stripe", "evt_1").isEmpty());
+    }
+
+    @Test
+    void shouldRejectStripeWhenTheTimestampDoesNotFitInAnInstant() {
+        var payload = body("{\"id\":\"evt_1\"}");
+
+        assertEquals(401, statusOf(stripe(payload, "t=" + Long.MAX_VALUE + ",v1=" + "ab".repeat(32))));
+        assertEquals(401, statusOf(stripe(payload, "t=" + (-Long.MAX_VALUE) + ",v1=" + "ab".repeat(32))));
+        assertTrue(store.find("stripe", "evt_1").isEmpty());
+    }
+
+    @Test
+    void shouldRejectADeeplyNestedStripeBodyWithoutReadingItWhenTheSignatureFails() {
+        var payload = body("{\"a\":" + "[".repeat(100_000) + "1" + "]".repeat(100_000) + "}");
+        var decision = intake.receive(stripe(payload, "t=" + Long.MAX_VALUE + ",v1=" + "00".repeat(32)), event -> {
+            throw new AssertionError("handler must not run");
+        });
+
+        assertEquals(IntakeDecision.Reason.SIGNATURE, assertInstanceOf(IntakeDecision.Rejected.class, decision).reason());
+        assertEquals(401, IntakeDecision.httpStatus(decision).orElseThrow());
+    }
+
+    @Test
+    void shouldReturn400WhenASignedStripeBodyIsNestedPastTheLimit() {
+        var payload = body("{\"a\":" + "[".repeat(33) + "1" + "]".repeat(33) + ",\"id\":\"evt_1\"}");
+        var decision = intake.receive(stripe(payload, stripeHeader(payload, NOW.getEpochSecond())), event -> {
+            throw new AssertionError("handler must not run");
+        });
+
+        assertInstanceOf(IntakeDecision.MissingKey.class, decision);
+        assertEquals(400, IntakeDecision.httpStatus(decision).orElseThrow());
+        assertTrue(store.find("stripe", "evt_1").isEmpty());
+    }
+
     private static IntakeCommand command(byte[] payload, String key, String header) {
         return new IntakeCommand(
                 "github",
@@ -378,6 +434,42 @@ class WebhookIntakeTest {
 
     private static byte[] body(String json) {
         return json.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private int statusOf(IntakeCommand command) {
+        var decision = intake.receive(command, event -> new WebhookResult(RESULT));
+        return IntakeDecision.httpStatus(decision).orElseThrow();
+    }
+
+    private IntakeCommand stripe(byte[] payload, String header) {
+        return new IntakeCommand(
+                "stripe",
+                "ignored-until-the-body-is-read",
+                payload,
+                BodyLimit.DEFAULT_BYTES,
+                SignatureScheme.STRIPE,
+                header,
+                List.of(new SigningSecret(SECRET.getBytes(StandardCharsets.US_ASCII), null)),
+                Duration.ofMinutes(5),
+                Duration.ofMinutes(1));
+    }
+
+    private static String stripeHeader(byte[] payload, long timestamp) {
+        var prefix = (timestamp + ".").getBytes(StandardCharsets.US_ASCII);
+        var material = new byte[prefix.length + payload.length];
+        System.arraycopy(prefix, 0, material, 0, prefix.length);
+        System.arraycopy(payload, 0, material, prefix.length, payload.length);
+        return "t=" + timestamp + ",v1=" + mac(material);
+    }
+
+    private static String mac(byte[] payload) {
+        try {
+            var algorithm = Mac.getInstance("HmacSHA256");
+            algorithm.init(new SecretKeySpec(SECRET.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+            return java.util.HexFormat.of().formatHex(algorithm.doFinal(payload));
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
     }
 
     private static String github(byte[] payload) {
