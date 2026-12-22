@@ -4,27 +4,33 @@
 ![Spring Boot 3.5](https://img.shields.io/badge/Spring%20Boot-3.5-green)
 ![Status: pre-alpha](https://img.shields.io/badge/status-pre--alpha-lightgrey)
 
-Spring Boot starter for exactly-once webhook processing on the JVM. It verifies the provider's HMAC signature, deduplicates deliveries by idempotency key and replays the stored response, all inside your application's own Postgres transaction. There is no extra service to run.
+Spring Boot starter for webhook processing on the JVM. It verifies the provider's HMAC signature, deduplicates a delivery by its idempotency key and replays the stored response, inside your application's own Postgres transaction. A business write on that same transaction commits or rolls back with the idempotency record. An effect outside that transaction, such as a call to another service, can still happen more than once. There is no extra service to run.
 
 > **Status:** pre-alpha (`0.1.0-SNAPSHOT`). The API is not stable and nothing is published to Maven Central yet. See the [roadmap](docs/ROADMAP.md) and the [open corrections for v0.1](docs/CORRECOES-v0.1.md).
 
 ## Why
 
-Webhook providers retry. Without idempotency, a retried `payment.succeeded` runs your handler twice. Hosted platforms such as Svix, Hookdeck, Convoy and Hook0 solve this outside your app. This starter solves it **inside** your Spring Boot app, in the same transaction as your business write, so the effect and the idempotency record commit or roll back together.
+Webhook providers retry. Without idempotency, a retried `payment.succeeded` runs your handler twice. Hosted platforms such as Svix, Hookdeck, Convoy and Hook0 solve this outside your app. This starter solves it **inside** your Spring Boot app, in the same transaction as your business write, so that write and the idempotency record commit or roll back together.
 
 ## How a delivery is handled
 
-`POST /webhooks/{source}` with an `Idempotency-Key` header:
+`POST /webhooks/{source}`. v0.1 accepts the sources `github` and `stripe`.
+
+The idempotency key is the provider's own id. GitHub uses the `X-GitHub-Delivery` header. Stripe uses the top-level string field `id` in the event body. Neither source reads an `Idempotency-Key` header.
+
+GitHub signs the raw body and does not sign `X-GitHub-Delivery`. A redelivery from GitHub repeats that header, so the key covers a legitimate retry. v0.1 does not also treat an identical body as the same delivery, because two different events can share the same bytes. A caller who already has a signed body can send it again with a new delivery id, and the handler runs again. Stripe's id sits inside the signed body, so a different id fails the signature.
 
 | Situation | Response |
 |---|---|
 | Signature missing or invalid, or timestamp outside tolerance | rejected before any idempotency work |
-| `Idempotency-Key` missing | `400` |
+| Idempotency key missing | `400` |
 | First delivery | your handler runs; its response is stored in the same transaction |
 | Retry of a completed delivery | `200` with the stored response; the handler does **not** run again |
-| Retry while the first delivery is still running (lease held) | `409` |
+| Same key, while the first transaction is still open | the caller waits; after that transaction commits, this one receives the stored response |
 | Same key, different body | `422` |
 | Handler throws | the transaction rolls back; a later retry can run |
+
+HTTP `409` with `Retry-After` is the response for a row that is already stored as in progress with a live lease. On Postgres the intake writes that row in the handler's transaction and commits the row as completed, so a concurrent request waits instead of receiving `409`.
 
 Signature verification ships for GitHub (`X-Hub-Signature-256`) and Stripe (`Stripe-Signature`). Request bodies are limited to 1 MiB by default. Stored response bodies are kept for 24 hours and idempotency records expire after 7 days. A cleanup job then deletes completed rows. Until that job removes the row, a retry still replays. After the row is gone, the next delivery runs the handler again. An in-progress row is not deleted.
 
@@ -51,7 +57,8 @@ public class PaymentWebhookHandler implements WebhookHandler {
     @Override
     public WebhookResult handle(WebhookEvent event) {
         // event.source(), event.key(), event.body()
-        // Your business write goes here: it joins the same transaction.
+        // A write here joins the same transaction as the idempotency record.
+        // A call to another service does not.
         return new WebhookResult("{\"accepted\":true}".getBytes(StandardCharsets.UTF_8));
     }
 }
