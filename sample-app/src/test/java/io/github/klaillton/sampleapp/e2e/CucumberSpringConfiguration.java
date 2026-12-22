@@ -33,6 +33,8 @@ public class CucumberSpringConfiguration {
         registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
         registry.add("spring.datasource.username", POSTGRES::getUsername);
         registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("GITHUB_WEBHOOK_SECRET", () -> "example-github-secret");
+        registry.add("STRIPE_WEBHOOK_SECRET", () -> "example-stripe-secret");
     }
 
     /** Spring Boot rejects @Bean methods on the Cucumber test class. */

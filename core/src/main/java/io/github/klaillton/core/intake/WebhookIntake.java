@@ -8,6 +8,7 @@ import java.util.Objects;
 /**
  * Body limit, then signature, then the idempotency row.
  * Checks stop before the store when the body or the signature fails.
+ * A Stripe event id is read from the body only after the signature verifies.
  */
 public final class WebhookIntake {
 
@@ -30,17 +31,35 @@ public final class WebhookIntake {
         if (!signatureOk(command)) {
             return new IntakeDecision.Rejected(IntakeDecision.Reason.SIGNATURE);
         }
-        if (command.key() == null || command.key().isBlank()) {
+        var keyed = withStripeEventId(command);
+        if (keyed.key() == null || keyed.key().isBlank()) {
             return new IntakeDecision.MissingKey();
         }
-        var fingerprint = Fingerprint.sha256Hex(command.body());
+        var fingerprint = Fingerprint.sha256Hex(keyed.body());
         for (var attempt = 0; attempt < SETTLE_ATTEMPTS; attempt++) {
-            var decision = settle(command, handler, fingerprint);
+            var decision = settle(keyed, handler, fingerprint);
             if (decision != null) {
                 return decision;
             }
         }
         throw new IllegalStateException("idempotency store did not settle");
+    }
+
+    private static IntakeCommand withStripeEventId(IntakeCommand command) {
+        if (command.scheme() != SignatureScheme.STRIPE) {
+            return command;
+        }
+        var eventId = StripeEventId.topLevel(command.body()).orElse(null);
+        return new IntakeCommand(
+                command.source(),
+                eventId,
+                command.body(),
+                command.bodyLimitBytes(),
+                command.scheme(),
+                command.signatureHeader(),
+                command.secrets(),
+                command.timestampTolerance(),
+                command.lease());
     }
 
     private boolean signatureOk(IntakeCommand command) {

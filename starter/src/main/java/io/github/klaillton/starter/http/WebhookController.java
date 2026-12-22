@@ -52,7 +52,9 @@ public class WebhookController {
             response.setStatus(body.length > limit ? 413 : 401);
             return;
         }
-        var key = DeliveryKeys.select(source, githubDelivery, idempotencyKey, body).orElse(null);
+        var key = scheme == SignatureScheme.STRIPE
+                ? null
+                : DeliveryKeys.select(source, githubDelivery, idempotencyKey, body).orElse(null);
         var command = new IntakeCommand(
                 source,
                 key,

@@ -9,7 +9,7 @@ webhook:
     sources:
       github:
         secrets:
-          - key: example-github-secret
+          - key: ${GITHUB_WEBHOOK_SECRET}
       stripe:
         secrets:
-          - key: example-stripe-secret
+          - key: ${STRIPE_WEBHOOK_SECRET}
