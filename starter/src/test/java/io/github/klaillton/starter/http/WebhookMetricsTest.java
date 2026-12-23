@@ -11,6 +11,7 @@ import io.github.klaillton.core.intake.WebhookResult;
 import io.github.klaillton.starter.config.WebhookIdempotencyProperties;
 import io.github.klaillton.starter.config.WebhookIdempotencyProperties.Source;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.servlet.ServletOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.LinkedHashMap;
@@ -143,6 +144,22 @@ class WebhookMetricsTest {
     }
 
     @Test
+    void shouldCountTheOutcomeBeforeWritingTheResponse() {
+        intake.next(new IntakeDecision.Completed(new byte[] {1}, true));
+        var body = "{}".getBytes(StandardCharsets.UTF_8);
+        var request = new FixedLengthRequest(body.length, body);
+
+        var failure = assertThrows(
+                IllegalStateException.class,
+                () -> controller.ingest(
+                        "github", "idem-key", "delivery-1", "sha256=ab", "t=1,v1=ab", request, new FailingResponse()));
+
+        assertEquals("socket closed", failure.getMessage());
+        assertEquals(1, count(RECEIVED, "github"));
+        assertEquals(1, count(REPLAYS, "github"));
+    }
+
+    @Test
     void shouldKeepTheReceivedCountWhenTheHandlerThrows() {
         intake.fail(new IllegalStateException("handler failed"));
 
@@ -182,6 +199,14 @@ class WebhookMetricsTest {
         }
         configured.setSources(sources);
         return configured;
+    }
+
+    private static final class FailingResponse extends MockHttpServletResponse {
+
+        @Override
+        public ServletOutputStream getOutputStream() {
+            throw new IllegalStateException("socket closed");
+        }
     }
 
     private static final class FixedLengthRequest extends MockHttpServletRequest {

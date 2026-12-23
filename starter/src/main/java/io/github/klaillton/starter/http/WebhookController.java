@@ -76,8 +76,8 @@ public class WebhookController {
                 toleranceFor(source),
                 leaseFor(source));
         var decision = intake.receive(command);
-        write(response, decision);
         metrics.outcome(decision, sourceTag);
+        write(response, decision);
     }
 
     private void write(HttpServletResponse response, IntakeDecision decision) throws IOException {

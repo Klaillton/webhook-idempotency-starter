@@ -23,4 +23,4 @@ The starter emits the five counters named in `docs/sdd/Observability.md`. HTTP s
 
 - `POST /webhooks/not-a-source` returns HTTP 401, increments `received` and `signature_failure`, and tags `source=unknown`. It does not create a counter tagged with the path segment.
 - A configured source with a bad signature tags that configured name and increments `signature_failure`.
-- A replay increments `replays` and no second outcome. A body over the limit increments only `received`.
+- A replay increments `replays` and no second outcome. The outcome is recorded from the intake decision before the response bytes are written, so a failure while writing the body still counts. A body over the limit increments only `received`.
