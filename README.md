@@ -85,7 +85,6 @@ Never commit real secrets; load them from the environment. The [`sample-app`](sa
 ## Planned for v0.1
 
 - Read-only `GET /admin/idempotency/{source}/{key}` to inspect a key's state (secured, no payloads).
-- Micrometer metrics.
 - Docker Compose demo (Postgres + sample app).
 
 Later (v0.2): admin reprocess, a webhook simulator and an outbox for outbound delivery.

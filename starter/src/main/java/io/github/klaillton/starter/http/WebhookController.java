@@ -25,10 +25,13 @@ public class WebhookController {
 
     private final WebhookIntakeService intake;
     private final WebhookIdempotencyProperties properties;
+    private final WebhookMetrics metrics;
 
-    public WebhookController(WebhookIntakeService intake, WebhookIdempotencyProperties properties) {
+    public WebhookController(
+            WebhookIntakeService intake, WebhookIdempotencyProperties properties, WebhookMetrics metrics) {
         this.intake = intake;
         this.properties = properties;
+        this.metrics = metrics;
     }
 
     @PostMapping("/webhooks/{source}")
@@ -41,6 +44,8 @@ public class WebhookController {
             HttpServletRequest request,
             HttpServletResponse response)
             throws IOException {
+        var sourceTag = metrics.sourceTag(source, properties);
+        metrics.received(sourceTag);
         var limit = limitFor(source);
         if (request.getContentLengthLong() > limit) {
             response.setStatus(413);
@@ -49,7 +54,12 @@ public class WebhookController {
         var body = request.getInputStream().readNBytes(limit + 1);
         var scheme = schemeFor(source);
         if (scheme == null) {
-            response.setStatus(body.length > limit ? 413 : 401);
+            if (body.length > limit) {
+                response.setStatus(413);
+                return;
+            }
+            response.setStatus(401);
+            metrics.signatureFailure(sourceTag);
             return;
         }
         var key = scheme == SignatureScheme.STRIPE
@@ -65,7 +75,9 @@ public class WebhookController {
                 secretsFor(source),
                 toleranceFor(source),
                 leaseFor(source));
-        write(response, intake.receive(command));
+        var decision = intake.receive(command);
+        write(response, decision);
+        metrics.outcome(decision, sourceTag);
     }
 
     private void write(HttpServletResponse response, IntakeDecision decision) throws IOException {
