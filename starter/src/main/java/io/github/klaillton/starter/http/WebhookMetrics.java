@@ -2,7 +2,7 @@ package io.github.klaillton.starter.http;
 
 import io.github.klaillton.core.intake.IntakeDecision;
 import io.github.klaillton.starter.config.WebhookIdempotencyProperties;
-import org.springframework.beans.factory.ListableBeanFactory;
+import io.micrometer.core.instrument.MeterRegistry;
 
 /**
  * Five counters from the observability SDD. The only tag is the configured
@@ -19,23 +19,10 @@ public final class WebhookMetrics {
 
     private static final String SOURCE = "source";
 
-    private final CounterSink counterSink;
+    private final MeterRegistry registry;
 
-    public WebhookMetrics(CounterSink counterSink) {
-        this.counterSink = counterSink == null ? CounterSink.NOOP : counterSink;
-    }
-
-    public static WebhookMetrics from(ListableBeanFactory beanFactory) {
-        if (beanFactory == null) {
-            return new WebhookMetrics(CounterSink.NOOP);
-        }
-        try {
-            var registryClass = Class.forName("io.micrometer.core.instrument.MeterRegistry");
-            var registry = beanFactory.getBeanProvider(registryClass).getIfAvailable();
-            return new WebhookMetrics(registry == null ? CounterSink.NOOP : new MicrometerCounterSink(registry));
-        } catch (ClassNotFoundException ignored) {
-            return new WebhookMetrics(CounterSink.NOOP);
-        }
+    public WebhookMetrics(MeterRegistry registry) {
+        this.registry = registry;
     }
 
     void received(String sourceTag) {
@@ -75,34 +62,9 @@ public final class WebhookMetrics {
     }
 
     private void increment(String name, String sourceTag) {
-        counterSink.increment(name, SOURCE, sourceTag);
-    }
-
-    public interface CounterSink {
-
-        CounterSink NOOP = (name, tagKey, tagValue) -> {};
-
-        void increment(String name, String tagKey, String tagValue);
-    }
-
-    private static final class MicrometerCounterSink implements CounterSink {
-
-        private final Object registry;
-
-        private MicrometerCounterSink(Object registry) {
-            this.registry = registry;
+        if (registry == null) {
+            return;
         }
-
-        @Override
-        public void increment(String name, String tagKey, String tagValue) {
-            try {
-                var counter = registry.getClass()
-                        .getMethod("counter", String.class, String[].class)
-                        .invoke(registry, name, new String[] {tagKey, tagValue});
-                counter.getClass().getMethod("increment").invoke(counter);
-            } catch (ReflectiveOperationException ignored) {
-                // no-op when Micrometer signatures are unavailable.
-            }
-        }
+        registry.counter(name, SOURCE, sourceTag).increment();
     }
 }
