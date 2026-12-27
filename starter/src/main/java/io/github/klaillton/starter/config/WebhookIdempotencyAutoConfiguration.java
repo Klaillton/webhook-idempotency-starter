@@ -6,8 +6,11 @@ import io.github.klaillton.starter.cleanup.ExpiredRowCleanupJob;
 import io.github.klaillton.starter.cleanup.ExpiredRowCleanupScheduler;
 import io.github.klaillton.starter.http.WebhookController;
 import io.github.klaillton.starter.http.WebhookIntakeService;
+import io.github.klaillton.starter.http.WebhookMetrics;
 import io.github.klaillton.starter.store.PostgresIdempotencyStore;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -44,8 +47,11 @@ public class WebhookIdempotencyAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    WebhookController webhookController(WebhookIntakeService intake, WebhookIdempotencyProperties properties) {
-        return new WebhookController(intake, properties);
+    WebhookController webhookController(
+            WebhookIntakeService intake,
+            WebhookIdempotencyProperties properties,
+            ObjectProvider<MeterRegistry> meters) {
+        return new WebhookController(intake, properties, new WebhookMetrics(meters.getIfAvailable()));
     }
 
     @Bean
