@@ -10,11 +10,11 @@ import io.github.klaillton.core.intake.MemoryIdempotencyStore;
 import io.github.klaillton.core.intake.WebhookResult;
 import io.github.klaillton.starter.config.WebhookIdempotencyProperties;
 import io.github.klaillton.starter.config.WebhookIdempotencyProperties.Source;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.ServletOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -28,7 +28,7 @@ class WebhookMetricsTest {
     private static final String FINGERPRINT_MISMATCH = "webhook.idempotency.fingerprint_mismatch";
     private static final String SIGNATURE_FAILURE = "webhook.idempotency.signature_failure";
 
-    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final RecordingCounterSink recorder = new RecordingCounterSink();
     private final ScriptedIntake intake = new ScriptedIntake();
     private WebhookIdempotencyProperties properties;
     private WebhookController controller;
@@ -36,7 +36,7 @@ class WebhookMetricsTest {
     @BeforeEach
     void setUp() {
         properties = properties("github", "stripe");
-        controller = new WebhookController(intake, properties, new WebhookMetrics(registry));
+        controller = new WebhookController(intake, properties, new WebhookMetrics(recorder));
     }
 
     @Test
@@ -106,15 +106,13 @@ class WebhookMetricsTest {
         assertEquals(1, count(RECEIVED, "unknown"));
         assertEquals(1, count(SIGNATURE_FAILURE, "unknown"));
         assertEquals(0, count(RECEIVED, "not-a-source"));
-        assertTrue(registry.getMeters().stream()
-                .flatMap(meter -> meter.getId().getTags().stream())
-                .allMatch(tag -> tag.getKey().equals("source") && tag.getValue().equals("unknown")));
+        assertTrue(recorder.onlySourceValueIs("unknown"));
     }
 
     @Test
     void shouldTagAConfiguredSourceThatHasNoSignatureScheme() throws Exception {
         properties = properties("billing");
-        controller = new WebhookController(intake, properties, new WebhookMetrics(registry));
+        controller = new WebhookController(intake, properties, new WebhookMetrics(recorder));
 
         assertEquals(401, post("billing").getStatus());
 
@@ -125,7 +123,7 @@ class WebhookMetricsTest {
     @Test
     void shouldTagGithubAsUnknownWhenThatSourceIsNotConfigured() throws Exception {
         properties = properties("stripe");
-        controller = new WebhookController(intake, properties, new WebhookMetrics(registry));
+        controller = new WebhookController(intake, properties, new WebhookMetrics(recorder));
         intake.next(new IntakeDecision.Rejected(IntakeDecision.Reason.SIGNATURE));
 
         assertEquals(401, post("github").getStatus());
@@ -140,7 +138,7 @@ class WebhookMetricsTest {
         intake.next(new IntakeDecision.Completed(new byte[] {1}, true));
 
         assertEquals(200, post("github").getStatus());
-        assertEquals(0, registry.getMeters().size());
+        assertTrue(recorder.counters().isEmpty());
     }
 
     @Test
@@ -179,15 +177,11 @@ class WebhookMetricsTest {
     }
 
     private int count(String name, String source) {
-        var counter = registry.find(name).tag("source", source).counter();
-        return counter == null ? 0 : (int) counter.count();
+        return recorder.count(name, source);
     }
 
     private void assertOnlySourceTag(String name, String source) {
-        var tags = registry.get(name).tag("source", source).counter().getId().getTags();
-        assertEquals(1, tags.size());
-        assertEquals("source", tags.get(0).getKey());
-        assertEquals(source, tags.get(0).getValue());
+        assertTrue(recorder.hasOnlySourceTag(name, source));
     }
 
     private static WebhookIdempotencyProperties properties(String... names) {
@@ -253,6 +247,37 @@ class WebhookMetricsTest {
                 throw failure;
             }
             return next;
+        }
+    }
+
+    private static final class RecordingCounterSink implements WebhookMetrics.CounterSink {
+
+        private final Map<String, Integer> counters = new LinkedHashMap<>();
+        private final Map<String, String> tags = new LinkedHashMap<>();
+
+        @Override
+        public void increment(String name, String tagKey, String tagValue) {
+            if (!"source".equals(tagKey)) {
+                return;
+            }
+            counters.merge(name + "|" + tagValue, 1, Integer::sum);
+            tags.put(name + "|" + tagValue, tagValue);
+        }
+
+        int count(String name, String source) {
+            return counters.getOrDefault(name + "|" + source, 0);
+        }
+
+        boolean hasOnlySourceTag(String name, String source) {
+            return tags.containsKey(name + "|" + source) && source.equals(tags.get(name + "|" + source));
+        }
+
+        boolean onlySourceValueIs(String source) {
+            return tags.values().stream().allMatch(source::equals);
+        }
+
+        Map<String, Integer> counters() {
+            return counters;
         }
     }
 }
