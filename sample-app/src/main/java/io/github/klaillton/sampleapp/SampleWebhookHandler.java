@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
@@ -27,10 +28,20 @@ public final class SampleWebhookHandler implements WebhookHandler {
     private final AtomicBoolean oversizedNext = new AtomicBoolean();
     private volatile CountDownLatch entered = new CountDownLatch(1);
     private volatile CountDownLatch release = new CountDownLatch(1);
+    private final JdbcTemplate jdbc;
+
+    public SampleWebhookHandler(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
 
     @Override
     public WebhookResult handle(WebhookEvent event) {
         deliveriesHandled.incrementAndGet();
+        // Joins the intake transaction. A later throw rolls this row back with it.
+        jdbc.update(
+                "INSERT INTO webhook_effect (source, key) VALUES (?, ?)",
+                event.source(),
+                event.key());
         if (failNext.compareAndSet(true, false)) {
             throw new IllegalStateException("handler failed");
         }

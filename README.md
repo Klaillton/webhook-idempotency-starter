@@ -54,15 +54,24 @@ Implement one handler:
 @Component
 public class PaymentWebhookHandler implements WebhookHandler {
 
+    private final JdbcTemplate jdbc;
+
+    public PaymentWebhookHandler(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
     @Override
     public WebhookResult handle(WebhookEvent event) {
-        // event.source(), event.key(), event.body()
-        // A write here joins the same transaction as the idempotency record.
-        // A call to another service does not.
+        jdbc.update(
+                "INSERT INTO webhook_effect (source, key) VALUES (?, ?)",
+                event.source(),
+                event.key());
         return new WebhookResult("{\"accepted\":true}".getBytes(StandardCharsets.UTF_8));
     }
 }
 ```
+
+That insert joins the intake transaction. The sample app creates `webhook_effect`, with `UNIQUE (source, key)`, in its own Flyway migration. The starter's migrations stay on `idempotency_record`. A call to another service does not join the transaction.
 
 Configure one entry per provider:
 

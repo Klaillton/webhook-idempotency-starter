@@ -79,6 +79,7 @@ public class IntakeSteps {
     @Before
     public void reset() {
         jdbc.update("DELETE FROM idempotency_record");
+        jdbc.update("DELETE FROM webhook_effect");
         handler.resetDeliveriesHandled();
         gate.ready();
         source = "github";
@@ -123,6 +124,7 @@ public class IntakeSteps {
     public void notSeen(String delivery) {
         deliveryId = delivery;
         jdbc.update("DELETE FROM idempotency_record WHERE source = ? AND key = ?", source, delivery);
+        jdbc.update("DELETE FROM webhook_effect WHERE source = ? AND key = ?", source, delivery);
     }
 
     @Given("a source {string} has completed delivery {string}")
@@ -263,6 +265,7 @@ public class IntakeSteps {
     public void storedCompleted() {
         assertEquals("COMPLETED", statusOf());
         assertEquals(new String(SampleWebhookHandler.ACCEPTED, StandardCharsets.UTF_8), bodyText(storedBody()));
+        assertEquals(1, effects(source, deliveryId));
     }
 
     @Then("the idempotency row expires seven days after it was created")
@@ -281,6 +284,7 @@ public class IntakeSteps {
     public void completedWithoutStoredBody() {
         assertEquals("COMPLETED", statusOf());
         assertNull(storedBody());
+        assertEquals(1, effects(source, deliveryId));
     }
 
     @Then("the replay body is empty")
@@ -292,6 +296,7 @@ public class IntakeSteps {
     @Then("the handler does not run again")
     public void handlerStays() {
         assertEquals(callsBefore, handler.deliveriesHandled());
+        assertEquals(1, effects(source, deliveryId));
     }
 
     @Then("the handler ran again after the failure")
@@ -311,6 +316,7 @@ public class IntakeSteps {
     @Then("the handler runs once")
     public void handlerOnce() {
         assertEquals(1, handler.deliveriesHandled());
+        assertEquals(1, effects(source, deliveryId));
     }
 
     @Then("the delivery is rejected")
@@ -326,6 +332,7 @@ public class IntakeSteps {
     public void nothingStored() {
         var count = jdbc.queryForObject("SELECT COUNT(*) FROM idempotency_record", Integer.class);
         assertEquals(0, count);
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM webhook_effect", Integer.class));
     }
 
     @Then("the delivery is rejected with HTTP 400")
@@ -349,6 +356,7 @@ public class IntakeSteps {
     public void unchanged() {
         assertEquals("COMPLETED", statusOf());
         assertEquals(bodyText(storedBefore), bodyText(storedBody()));
+        assertEquals(1, effects(source, deliveryId));
     }
 
     @Then("the delivery is rejected with HTTP 409")
@@ -364,6 +372,7 @@ public class IntakeSteps {
     @Then("the response status is 413")
     public void status413() {
         assertEquals(413, response.statusCode());
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM webhook_effect", Integer.class));
     }
 
     @Given("the sample application has finished starting")
@@ -460,6 +469,14 @@ public class IntakeSteps {
     private String statusOf() {
         return jdbc.queryForObject(
                 "SELECT status FROM idempotency_record WHERE source = ? AND key = ?", String.class, source, deliveryId);
+    }
+
+    private int effects(String effectSource, String effectKey) {
+        return jdbc.queryForObject(
+                "SELECT COUNT(*) FROM webhook_effect WHERE source = ? AND key = ?",
+                Integer.class,
+                effectSource,
+                effectKey);
     }
 
     private byte[] storedBody() {
